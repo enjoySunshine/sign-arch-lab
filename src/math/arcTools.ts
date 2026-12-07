@@ -486,6 +486,97 @@ const getArcBBox = (
   ];
 };
 
+/**
+ * Returns the points of an Arc segment where one of its coordinates reaches
+ * an extremum: the left/right and top/bottom points of the ellipse the arc
+ * belongs to. Only the extrema strictly inside the sweep are returned, the
+ * start and the end of the arc are the endpoints of the segments around it
+ * and are sampled by their owner.
+ *
+ * The points follow the direction of the sweep, so a polygon built from them
+ * keeps the order of the path.
+ *
+ * @param x1 the starting point X
+ * @param y1 the starting point Y
+ * @param RX the radius on X axis
+ * @param RY the radius on Y axis
+ * @param angle the ellipse rotation in degrees
+ * @param LAF the large arc flag
+ * @param SF the sweep flag
+ * @param x2 the ending point X
+ * @param y2 the ending point Y
+ * @returns the extremum points strictly inside the arc, in sweep order
+ */
+const getArcExtremaPoints = (
+  x1: number,
+  y1: number,
+  RX: number,
+  RY: number,
+  angle: number,
+  LAF: number,
+  SF: number,
+  x2: number,
+  y2: number,
+): PointTuple[] => {
+  const { PI, abs, tan, atan2 } = Math;
+  const points: PointTuple[] = [];
+
+  // a zero radius is a straight line, it has no extremum of its own
+  if (RX === 0 || RY === 0 || (x1 === x2 && y1 === y2)) {
+    return points;
+  }
+
+  const { center, rx, ry, startAngle, endAngle } = getArcProps(
+    x1,
+    y1,
+    RX,
+    RY,
+    angle,
+    LAF,
+    SF,
+    x2,
+    y2,
+  );
+  const deltaAngle = endAngle - startAngle;
+  const span = abs(deltaAngle);
+  const clockwise = deltaAngle >= 0;
+  const alpha = (((angle % 360) + 360) % 360) * (PI / 180);
+  const tangent = tan(alpha);
+
+  // the angles of the four extrema of the ellipse, two on each axis
+  const thetaX = atan2(-ry * tangent, rx);
+  const thetaY = atan2(ry, rx * tangent);
+  const angles = [thetaX, thetaX + PI, thetaY, thetaY + PI];
+
+  /**
+   * tells if an extremum of the ellipse is on the arc, the offset of the
+   * extremum is measured from the start of the arc, in the sweep direction
+   */
+  const isOnArc = (extremum: number): boolean => {
+    const offset = clockwise
+      ? (((extremum - startAngle) % (2 * PI)) + 2 * PI) % (2 * PI)
+      : (((startAngle - extremum) % (2 * PI)) + 2 * PI) % (2 * PI);
+    return offset > 1e-9 && offset < span - 1e-9;
+  };
+
+  const offsets = angles
+    .filter(isOnArc)
+    .map((extremum) => {
+      // the offset from the start of the arc, in the sweep direction
+      const offset = clockwise
+        ? (((extremum - startAngle) % (2 * PI)) + 2 * PI) % (2 * PI)
+        : (((startAngle - extremum) % (2 * PI)) + 2 * PI) % (2 * PI);
+      return { extremum, offset };
+    });
+
+  // the extrema are sampled in the direction of the sweep
+  offsets.sort((a, b) => a.offset - b.offset);
+  for (const { extremum } of offsets) {
+    points.push(arcPoint(center.x, center.y, rx, ry, alpha, extremum));
+  }
+  return points;
+};
+
 /** The tools for elliptical arc computation. */
 const arcTools = {
   angleBetween,
@@ -494,6 +585,7 @@ const arcTools = {
   arcLengthBetween,
   arcPoint,
   getArcBBox,
+  getArcExtremaPoints,
   getArcLength,
   getArcProps,
   getPointAtArcLength,
@@ -507,6 +599,7 @@ export {
   arcPoint,
   arcTools,
   getArcBBox,
+  getArcExtremaPoints,
   getArcLength,
   getArcProps,
   getPointAtArcLength,

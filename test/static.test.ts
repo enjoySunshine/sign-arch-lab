@@ -4564,3 +4564,78 @@ describe("Path offsetting", () => {
     });
   });
 });
+
+describe("Arc crown intersection and sampling", () => {
+  const { pathsIntersection, samplePolygon, pathToAbsolute } = SVGPathCommander;
+
+  test("Can intersect a wide semicircle at its exact crown", () => {
+    const arc = "M10 0A10 10 0 0 1 -10 0";
+    const line = "M0 15L0 -1";
+    const points = pathsIntersection(arc, line, false) as IntersectionPoint[];
+    expect(points).to.have.length(1);
+    expect(points[0].x).to.be.closeTo(0, 1e-9);
+    expect(points[0].y).to.be.closeTo(10, 1e-9);
+    expect(pathsIntersection(arc, line, true)).to.equal(1);
+  });
+
+  test("Can intersect a tight semicircle at its exact crown", () => {
+    const arc = "M6 0A6 6 0 0 1 -6 0";
+    const line = "M0 11L0 -1";
+    const points = pathsIntersection(arc, line, false) as IntersectionPoint[];
+    expect(points).to.have.length(1);
+    expect(points[0].x).to.be.closeTo(0, 1e-9);
+    expect(points[0].y).to.be.closeTo(6, 1e-9);
+  });
+
+  test("Can sample the crown of a semicircle in its polygon", () => {
+    for (const radius of [10, 6]) {
+      const arc = `M${radius} 0A${radius} ${radius} 0 0 1 ${-radius} 0`;
+      const points = samplePolygon(pathToAbsolute(arc));
+      const crown = points.reduce((best, point) =>
+        Math.abs(point[0]) < Math.abs(best[0]) ? point : best,
+      );
+      expect(crown[0]).to.be.closeTo(0, 1e-9);
+      expect(crown[1]).to.be.closeTo(radius, 1e-9);
+      // the feet of the arc are not moved
+      expect(points[0][0]).to.be.closeTo(radius, 1e-9);
+      expect(points[0][1]).to.be.closeTo(0, 1e-9);
+      expect(points[points.length - 1][0]).to.be.closeTo(-radius, 1e-9);
+      expect(points[points.length - 1][1]).to.be.closeTo(0, 1e-9);
+    }
+  });
+
+  test("Keeps the sampled crown and the line intersection on the same point", () => {
+    const radius = 10;
+    const arc = `M${radius} 0A${radius} ${radius} 0 0 1 ${-radius} 0`;
+    const hit = (pathsIntersection(arc, "M0 15L0 -1", false) as IntersectionPoint[])[0];
+    const crown = samplePolygon(pathToAbsolute(arc)).reduce((best, point) =>
+      Math.abs(point[0]) < Math.abs(best[0]) ? point : best,
+    );
+    expect(hit.x).to.be.closeTo(crown[0], 1e-9);
+    expect(hit.y).to.be.closeTo(crown[1], 1e-9);
+  });
+
+  test("Can intersect straight segments with the native helper", () => {
+    const points = pathsIntersection("M0 0L100 0", "M50 -10L50 10", false) as IntersectionPoint[];
+    expect(points).to.have.length(1);
+    expect(points[0].x).to.be.closeTo(50, 1e-9);
+    expect(points[0].y).to.be.closeTo(0, 1e-9);
+    // the close segment is the closing line back to the moveto point
+    expect(pathsIntersection("M0 0L50 0L50 50L0 50Z", "M25 -10L25 60", true)).to.equal(2);
+    expect(pathsIntersection("M0 0L10 0", "M0 5L10 5", true)).to.equal(0);
+  });
+
+  test("Can intersect an elliptical arc on the ellipse itself", () => {
+    const points = pathsIntersection(
+      "M20 0A20 10 0 0 1 -20 0",
+      "M-20 5L20 5",
+      false,
+    ) as IntersectionPoint[];
+    expect(points).to.have.length(2);
+    // (x/20)^2 + (5/10)^2 = 1 gives x = +/- 10*sqrt(3)
+    expect(points[0].y).to.be.closeTo(5, 1e-9);
+    expect(points[1].y).to.be.closeTo(5, 1e-9);
+    expect(Math.abs(points[0].x)).to.be.closeTo(10 * Math.sqrt(3), 1e-9);
+    expect(Math.abs(points[1].x)).to.be.closeTo(10 * Math.sqrt(3), 1e-9);
+  });
+});

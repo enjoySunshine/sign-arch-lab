@@ -1,6 +1,23 @@
 import type { CubicCoordinates, IntersectionPoint, PathArray } from "../types.ts";
 import { pathToCurve } from "../convert/pathToCurve.ts";
+import { normalizePath } from "../process/normalizePath.ts";
 import { interHelper } from "./interHelper.ts";
+import { pathsArcIntersection } from "./arcIntersection.ts";
+
+/**
+ * Tells whether a path is made of moveto, line, arc and close segments only.
+ *
+ * Such a path answers to the native arc/line intersection, which measures
+ * the points on the geometry itself. A path that also holds a curve segment
+ * keeps using the cubic-bezier pipeline, which is the reference for curves.
+ *
+ * @param pathInput the path string or PathArray to test
+ * @returns true when every segment of the path is an M, L, A or Z command
+ */
+const isArcLinePath = (pathInput: string | PathArray): boolean => {
+  const path = normalizePath(pathInput);
+  return path.every((segment) => "MLAZ".includes(segment[0] as string));
+};
 
 /**
  * Finds intersection points between two paths.
@@ -23,6 +40,13 @@ export const pathsIntersection = <T extends string | PathArray>(
   pathInput2: T,
   justCount = /* istanbul ignore next */ true,
 ): number | IntersectionPoint[] => {
+  // arcs and lines are measured on the geometry itself, a cubic-bezier
+  // approximation of a wide arc overshoots its crown and a coarse
+  // polygonization can miss an intersection at it
+  if (isArcLinePath(pathInput1) && isArcLinePath(pathInput2)) {
+    const arcPoints = pathsArcIntersection(pathInput1, pathInput2);
+    return justCount ? arcPoints.length : arcPoints;
+  }
   const path1 = pathToCurve(pathInput1);
   const path2 = pathToCurve(pathInput2);
   let x1 = 0,

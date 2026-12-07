@@ -1389,6 +1389,45 @@ var getArcBBox = (x1, y1, RX, RY, angle, LAF, SF, x, y) => {
     max(...yArray)
   ];
 };
+var getArcExtremaPoints = (x1, y1, RX, RY, angle, LAF, SF, x2, y2) => {
+  const { PI, abs, tan, atan2 } = Math;
+  const points = [];
+  if (RX === 0 || RY === 0 || x1 === x2 && y1 === y2) {
+    return points;
+  }
+  const { center, rx, ry, startAngle, endAngle } = getArcProps(
+    x1,
+    y1,
+    RX,
+    RY,
+    angle,
+    LAF,
+    SF,
+    x2,
+    y2
+  );
+  const deltaAngle = endAngle - startAngle;
+  const span = abs(deltaAngle);
+  const clockwise = deltaAngle >= 0;
+  const alpha = ((angle % 360) + 360) % 360 * (PI / 180);
+  const tangent = tan(alpha);
+  const thetaX = atan2(-ry * tangent, rx);
+  const thetaY = atan2(ry, rx * tangent);
+  const angles = [thetaX, thetaX + PI, thetaY, thetaY + PI];
+  const isOnArc = (extremum) => {
+    const offset = clockwise ? ((extremum - startAngle) % (2 * PI) + 2 * PI) % (2 * PI) : ((startAngle - extremum) % (2 * PI) + 2 * PI) % (2 * PI);
+    return offset > 1e-9 && offset < span - 1e-9;
+  };
+  const offsets = angles.filter(isOnArc).map((extremum) => {
+    const offset = clockwise ? ((extremum - startAngle) % (2 * PI) + 2 * PI) % (2 * PI) : ((startAngle - extremum) % (2 * PI) + 2 * PI) % (2 * PI);
+    return { extremum, offset };
+  });
+  offsets.sort((a, b) => a.offset - b.offset);
+  for (const { extremum } of offsets) {
+    points.push(arcPoint(center.x, center.y, rx, ry, alpha, extremum));
+  }
+  return points;
+};
 var arcTools = {
   angleBetween,
   arcLength,
@@ -1396,6 +1435,7 @@ var arcTools = {
   arcLengthBetween,
   arcPoint,
   getArcBBox,
+  getArcExtremaPoints,
   getArcLength,
   getArcProps,
   getPointAtArcLength
@@ -3255,7 +3295,7 @@ var isValidPath = (pathString) => {
 function samplePolygon(path) {
   const points = [];
   let [mx, my] = [0, 0];
-  iterate(path, (seg) => {
+  iterate(path, (seg, _index, lastX, lastY) => {
     const cmd = seg[0];
     if (cmd === "M") {
       [mx, my] = [seg[1], seg[2]];
@@ -3263,7 +3303,11 @@ function samplePolygon(path) {
     } else if (cmd === "L") points.push([seg[1], seg[2]]);
     else if (cmd === "C") points.push([seg[5], seg[6]]);
     else if (cmd === "Q") points.push([seg[3], seg[4]]);
-    else if (cmd === "A") points.push([seg[6], seg[7]]);
+    else if (cmd === "A") {
+      const [, rx, ry, arcAngle, arcLAF, arcSF, ax2, ay2] = seg;
+      points.push(...getArcExtremaPoints(lastX, lastY, rx, ry, arcAngle, arcLAF, arcSF, ax2, ay2));
+      points.push([ax2, ay2]);
+    }
     else if (cmd === "Z") points.push([mx, my]);
     else throw new TypeError(`${error}: path command "${String(cmd)}" is not supported`);
   });
@@ -5643,7 +5687,202 @@ var interHelper = (bez1, bez2, config) => {
   }
   return res;
 };
+var normalizeAngle = (angle) => {
+  const turn = Math.PI * 2;
+  return (angle % turn + turn) % turn;
+};
+var isAngleOnArc = (angle, startAngle, sweep) => {
+  if (Math.abs(sweep) < 1e-12) return false;
+  const turn = Math.PI * 2;
+  const span = Math.abs(sweep) % turn;
+  const offset = sweep > 0 ? (normalizeAngle(angle) - normalizeAngle(startAngle) + turn) % turn : (normalizeAngle(startAngle) - normalizeAngle(angle) + turn) % turn;
+  return offset <= span + 1e-9;
+};
+var arcParam = (angle, startAngle, sweep) => {
+  const turn = Math.PI * 2;
+  const span = Math.abs(sweep) % turn;
+  if (span < 1e-12) return 0;
+  const offset = sweep > 0 ? (normalizeAngle(angle) - normalizeAngle(startAngle) + turn) % turn : (normalizeAngle(startAngle) - normalizeAngle(angle) + turn) % turn;
+  return Math.min(1, Math.max(0, offset / span));
+};
+var arcLineIntersection = (arc, arcStart, line, lineStart) => {
+  const [, RX, RY, angle, LAF, SF, arcX2, arcY2] = arc;
+  const [x1, y1] = arcStart;
+  const [lx1, ly1] = lineStart;
+  const [lx2, ly2] = [line[1], line[2]];
+  if (RX === 0 || RY === 0) {
+    return [];
+  }
+  const { center, rx, ry, startAngle, endAngle } = getArcProps(
+    x1, y1, RX, RY, angle, LAF, SF, arcX2, arcY2
+  );
+  const sweep = endAngle - startAngle;
+  const alpha = ((angle % 360) + 360) % 360 * (Math.PI / 180);
+  const { cos, sin, sqrt } = Math;
+  const cosA = cos(alpha);
+  const sinA = sin(alpha);
+  const cx = center.x;
+  const cy = center.y;
+  const dx = lx2 - lx1;
+  const dy = ly2 - ly1;
+  const lineLen2 = dx * dx + dy * dy;
+  if (lineLen2 < 1e-12) {
+    return [];
+  }
+  const px = cosA * (lx1 - cx) + sinA * (ly1 - cy);
+  const py = -sinA * (lx1 - cx) + cosA * (ly1 - cy);
+  const qx = cosA * dx + sinA * dy;
+  const qy = -sinA * dx + cosA * dy;
+  const a = qx * qx / (rx * rx) + qy * qy / (ry * ry);
+  const b = 2 * (px * qx / (rx * rx) + py * qy / (ry * ry));
+  const c = px * px / (rx * rx) + py * py / (ry * ry) - 1;
+  const discriminant = b * b - 4 * a * c;
+  if (discriminant < -1e-9 || a < 1e-12) {
+    return [];
+  }
+  const roots = [];
+  if (discriminant <= 1e-9) {
+    roots.push(-b / (2 * a));
+  } else {
+    const d = sqrt(discriminant);
+    roots.push((-b - d) / (2 * a), (-b + d) / (2 * a));
+  }
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const t of roots) {
+    if (t < -1e-9 || t > 1 + 1e-9) {
+      continue;
+    }
+    const x = lx1 + dx * t;
+    const y = ly1 + dy * t;
+    const ex = cosA * (x - cx) + sinA * (y - cy);
+    const ey = -sinA * (x - cx) + cosA * (y - cy);
+    const theta = Math.atan2(ey / ry, ex / rx);
+    if (!isAngleOnArc(theta, startAngle, sweep)) {
+      continue;
+    }
+    const key = x.toFixed(4) + "," + y.toFixed(4);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push({
+      x,
+      y,
+      t1: arcParam(theta, startAngle, sweep),
+      t2: Math.min(1, Math.max(0, t))
+    });
+  }
+  return result;
+};
+var lineLineIntersection = (line1, start1, line2, start2) => {
+  const [x1, y1] = start1;
+  const [x2, y2] = [line1[1], line1[2]];
+  const [x3, y3] = start2;
+  const [x4, y4] = [line2[1], line2[2]];
+  const r1x = x2 - x1;
+  const r1y = y2 - y1;
+  const r2x = x4 - x3;
+  const r2y = y4 - y3;
+  const denominator = r1x * r2y - r1y * r2x;
+  if (Math.abs(denominator) < 1e-12) {
+    return [];
+  }
+  const t1 = ((x3 - x1) * r2y - (y3 - y1) * r2x) / denominator;
+  const t2 = ((x3 - x1) * r1y - (y3 - y1) * r1x) / denominator;
+  if (t1 < -1e-9 || t1 > 1 + 1e-9 || t2 < -1e-9 || t2 > 1 + 1e-9) {
+    return [];
+  }
+  return [{
+    x: x1 + r1x * t1,
+    y: y1 + r1y * t1,
+    t1: Math.min(1, Math.max(0, t1)),
+    t2: Math.min(1, Math.max(0, t2))
+  }];
+};
+var flattenArcLineSegments = (path) => {
+  const subPaths = [];
+  let current = null;
+  let moveto = [0, 0];
+  let point = [0, 0];
+  for (const segment of path) {
+    if (segment[0] === "M") {
+      moveto = [segment[1], segment[2]];
+      point = [segment[1], segment[2]];
+      current = [];
+      subPaths.push(current);
+      continue;
+    }
+    if (!current) {
+      continue;
+    }
+    const start = [point[0], point[1]];
+    if (segment[0] === "A") {
+      if (segment[1] === 0 || segment[2] === 0) {
+        current.push({ type: "L", segment: ["L", segment[6], segment[7]], start });
+      } else {
+        current.push({ type: "A", segment, start });
+      }
+      point = [segment[6], segment[7]];
+    } else if (segment[0] === "L") {
+      current.push({ type: "L", segment, start });
+      point = [segment[1], segment[2]];
+    } else if (segment[0] === "Z") {
+      current.push({ type: "L", segment: ["L", moveto[0], moveto[1]], start });
+      point = [moveto[0], moveto[1]];
+    }
+  }
+  return subPaths;
+};
+var pathsArcIntersection = (pathInput1, pathInput2) => {
+  const path1 = normalizePath(pathInput1);
+  const path2 = normalizePath(pathInput2);
+  const holdsArcOrLine = (path) => path.some((segment) => segment[0] === "A" || segment[0] === "L" || segment[0] === "Z");
+  if (!holdsArcOrLine(path1) || !holdsArcOrLine(path2)) {
+    return [];
+  }
+  const points = [];
+  const seen = /* @__PURE__ */ new Set();
+  const collect = (point2) => {
+    const key = point2.x.toFixed(4) + "," + point2.y.toFixed(4);
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    points.push(point2);
+  };
+  const intersect = (flat1, flat2) => {
+    if (flat1.type === "A" && flat2.type === "L") {
+      return arcLineIntersection(flat1.segment, flat1.start, flat2.segment, flat2.start);
+    }
+    if (flat1.type === "L" && flat2.type === "A") {
+      return arcLineIntersection(flat2.segment, flat2.start, flat1.segment, flat1.start).map((point2) => ({ ...point2, t1: point2.t2, t2: point2.t1 }));
+    }
+    if (flat1.type === "L" && flat2.type === "L") {
+      return lineLineIntersection(flat1.segment, flat1.start, flat2.segment, flat2.start);
+    }
+    return [];
+  };
+  for (const sub1 of flattenArcLineSegments(path1)) {
+    for (const seg1 of sub1) {
+      for (const sub2 of flattenArcLineSegments(path2)) {
+        for (const seg2 of sub2) {
+          intersect(seg1, seg2).forEach(collect);
+        }
+      }
+    }
+  }
+  return points;
+};
+var isArcLinePath = (pathInput) => {
+  const path = normalizePath(pathInput);
+  return path.every((segment) => "MLAZ".includes(segment[0]));
+};
 var pathsIntersection = (pathInput1, pathInput2, justCount = true) => {
+  if (isArcLinePath(pathInput1) && isArcLinePath(pathInput2)) {
+    const arcPoints = pathsArcIntersection(pathInput1, pathInput2);
+    return justCount ? arcPoints.length : arcPoints;
+  }
   const path1 = pathToCurve(pathInput1);
   const path2 = pathToCurve(pathInput2);
   let x1 = 0, y1 = 0, x2 = 0, y2 = 0, x1m = 0, y1m = 0, x2m = 0, y2m = 0, bez1 = [
